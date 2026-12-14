@@ -1,0 +1,225 @@
+# name: test/sql/compressed_captures.test
+# description: transparent gzip capture reads across packet, stream, flow, and inventory readers
+# group: [sql]
+
+require packetquapture
+
+# Auto-detected gzip classic PCAP and PCAPNG match their uncompressed originals exactly.
+query I
+SELECT count(*) FROM (
+    (SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/compressed/sample.pcap.gz')
+     EXCEPT ALL
+     SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/sample.pcap'))
+    UNION ALL
+    (SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/sample.pcap')
+     EXCEPT ALL
+     SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/compressed/sample.pcap.gz'))
+);
+----
+0
+
+query I
+SELECT count(*) FROM (
+    (SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/compressed/sample.pcapng.gz')
+     EXCEPT ALL
+     SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/sample.pcapng'))
+    UNION ALL
+    (SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/sample.pcapng')
+     EXCEPT ALL
+     SELECT capture_format, packet_number, timestamp, captured_length, original_length,
+            link_type, interface_id, packet_offset, section_number, packet_data
+     FROM read_pcap('test/data/compressed/sample.pcapng.gz'))
+);
+----
+0
+
+# Mixed compressed and uncompressed files scan cleanly in parallel, including with progress enabled.
+statement ok
+SET threads=4;
+
+statement ok
+SET enable_progress_bar=true;
+
+statement ok
+SET enable_progress_bar_print=false;
+
+query TI rowsort
+SELECT capture_format, count(*)
+FROM read_pcap(['test/data/sample.pcap', 'test/data/compressed/sample.pcap.gz',
+                'test/data/sample.pcapng', 'test/data/compressed/sample.pcapng.gz'])
+GROUP BY capture_format;
+----
+pcap	4
+pcapng	4
+
+statement ok
+SET enable_progress_bar=false;
+
+# Explicit compression='gzip' reads a gzipped capture without a .gz extension.
+query I
+SELECT count(*) FROM read_pcap('test/data/compressed/sample.pcap_gz', compression='gzip');
+----
+2
+
+# Explicit compression='none' overrides .gz auto-detection and rejects raw gzip bytes.
+statement error
+SELECT count(*) FROM read_pcap('test/data/compressed/sample.pcap.gz', compression='none');
+----
+is not a PCAP or PCAPNG capture
+
+# Invalid gzip streams fail cleanly.
+statement error
+SELECT count(*) FROM read_pcap('test/data/compressed/not_gzip.pcap.gz');
+----
+Input is not a GZIP stream
+
+# Option validation rejects NULL and unknown compression modes.
+statement error
+SELECT count(*) FROM read_pcap('test/data/sample.pcap', compression=NULL);
+----
+compression must not be NULL
+
+statement error
+SELECT count(*) FROM read_pcap('test/data/sample.pcap', compression='lz4');
+----
+compression must be auto, gzip, zstd, or none
+
+# Protocol, DNS, stream, TLS, and flow readers all work transparently on .gz captures.
+query I
+SELECT count(*) FROM (
+    (SELECT packet_number, src_ip, dst_ip, src_port, dst_port, ip_protocol
+     FROM read_packets('test/data/compressed/dns_messages.pcap.gz')
+     WHERE dst_port = 53
+     EXCEPT ALL
+     SELECT packet_number, src_ip, dst_ip, src_port, dst_port, ip_protocol
+     FROM read_packets('test/data/dns/messages.pcap')
+     WHERE dst_port = 53)
+    UNION ALL
+    (SELECT packet_number, src_ip, dst_ip, src_port, dst_port, ip_protocol
+     FROM read_packets('test/data/dns/messages.pcap')
+     WHERE dst_port = 53
+     EXCEPT ALL
+     SELECT packet_number, src_ip, dst_ip, src_port, dst_port, ip_protocol
+     FROM read_packets('test/data/compressed/dns_messages.pcap.gz')
+     WHERE dst_port = 53)
+);
+----
+0
+
+query II
+SELECT (SELECT count(*) FROM read_dns('test/data/compressed/dns_messages.pcap.gz')),
+       (SELECT count(*) FROM read_dns('test/data/dns/messages.pcap'));
+----
+24	24
+
+query II
+SELECT (SELECT count(*) FROM read_dns_messages('test/data/compressed/streams.pcap.gz')),
+       (SELECT count(*) FROM read_dns_messages('test/data/reassembly/streams.pcap'));
+----
+26	26
+
+query TT
+SELECT (SELECT count(*) > 0 FROM read_tcp_streams('test/data/compressed/streams.pcap.gz')),
+       (SELECT count(*) FROM (
+           (SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
+            FROM read_tcp_streams('test/data/compressed/streams.pcap.gz')
+            EXCEPT ALL
+            SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
+            FROM read_tcp_streams('test/data/reassembly/streams.pcap'))
+           UNION ALL
+           (SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
+            FROM read_tcp_streams('test/data/reassembly/streams.pcap')
+            EXCEPT ALL
+            SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
+            FROM read_tcp_streams('test/data/compressed/streams.pcap.gz'))
+       )) = 0;
+----
+true	true
+
+query IIIIII
+SELECT client_ip, server_ip, client_hello, server_hello, tls_sni, reassembly_status
+FROM read_tls('test/data/compressed/tls_session.pcap.gz');
+----
+192.0.2.1	198.51.100.2	true	true	example.com	complete
+
+query TT
+SELECT (SELECT count(*) > 0 FROM read_flows('test/data/compressed/streams.pcap.gz')),
+       (SELECT count(*) FROM (
+           (SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
+            FROM read_flows('test/data/compressed/streams.pcap.gz')
+            EXCEPT ALL
+            SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
+            FROM read_flows('test/data/reassembly/streams.pcap'))
+           UNION ALL
+           (SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
+            FROM read_flows('test/data/reassembly/streams.pcap')
+            EXCEPT ALL
+            SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
+            FROM read_flows('test/data/compressed/streams.pcap.gz'))
+       )) = 0;
+----
+true	true
+
+# Truncated PCAP inside a valid gzip stream retains complete packets and reports truncated in inventory.
+query I
+SELECT count(*) FROM read_pcap('test/data/compressed/truncated_payload.pcap.gz');
+----
+2
+
+query TTII
+SELECT capture_format, scan_status, packet_count, stable::INTEGER
+FROM capture_inventory('test/data/compressed/truncated_payload.pcap.gz');
+----
+pcap	truncated	2	1
+
+# capture_inventory, immutable catalog reuse, and catalog time pruning work on compressed captures.
+statement ok
+CREATE TEMP TABLE compressed_catalog AS
+SELECT * FROM capture_inventory(['test/data/compressed/sample.pcap.gz', 'test/data/compressed/sample.pcapng.gz']);
+
+query TTII rowsort
+SELECT capture_format, scan_status, packet_count, stable::INTEGER
+FROM compressed_catalog;
+----
+pcap	complete	2	1
+pcapng	complete	2	1
+
+query IT
+SELECT count(*) FILTER (WHERE reused), min(reuse_reason)
+FROM capture_inventory(['test/data/compressed/sample.pcap.gz', 'test/data/compressed/sample.pcapng.gz'],
+                       previous_catalog='compressed_catalog', catalog_validation='immutable');
+----
+2	immutable_metadata_match
+
+query I
+SELECT count(*)
+FROM read_pcap(['test/data/compressed/sample.pcap.gz', 'test/data/compressed/sample.pcapng.gz'],
+               catalog='compressed_catalog', catalog_validation='immutable')
+WHERE timestamp >= TIMESTAMP '2023-11-14 22:13:22';
+----
+1
+
+query I
+SELECT count(*)
+FROM read_pcap(['test/data/compressed/sample.pcap.gz', 'test/data/compressed/sample.pcapng.gz'],
+               catalog='compressed_catalog', catalog_validation='immutable')
+WHERE timestamp > TIMESTAMP '2099-01-01 00:00:00';
+----
+0
+
+statement ok
+DROP TABLE compressed_catalog;

@@ -47,6 +47,7 @@
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/string_util.hpp"
+#include "duckdb/common/compressed_file_system.hpp"
 #include "duckdb/common/file_system.hpp"
 #include "duckdb/common/multi_file/multi_file_reader.hpp"
 #include "duckdb/common/hive_partitioning.hpp"
@@ -211,6 +212,7 @@ struct ScanOptions {
 	bool dns_scan = false, decode_dns = false;
 	bool decode_tls = false;
 	bool reassemble_dns = false, reassemble_tcp = false;
+	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
 	packetquapture::DecodeDepth decode_depth = packetquapture::DecodeDepth::NONE;
 	std::array<bool, STAGE_COUNT> filter_stages {};
 	// The pushed-down filters of the scanning thread, set where filter_stages has
@@ -269,11 +271,19 @@ public:
 	              CaptureProgress *progress_p = nullptr, idx_t file_index = 0)
 	    : file(file_p), context(context), fs(FileSystem::GetFileSystem(context)), options(options_p),
 	      progress(progress_p && progress_p->Enabled() ? progress_p : nullptr) {
-		if (FileSystem::IsRemoteFile(file.path) && !options.inventory_scan) {
+		const auto resolved = ResolveCaptureCompression(file.path, options.compression);
+		const bool compressed = resolved != FileCompressionType::UNCOMPRESSED;
+		if (FileSystem::IsRemoteFile(file.path) && !options.inventory_scan && !compressed) {
 			caching_fs = make_uniq<CachingFileSystem>(fs, *context.db);
 			// The window already supplies read-ahead; avoid a second HTTP read buffer.
 			cached_handle =
 			    caching_fs->OpenFile(context, file, FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO);
+		} else if (compressed) {
+			// CompressedFile reads sequentially in 32 KiB chunks, so omit DIRECT_IO
+			// to let remote filesystems keep their read-ahead buffer active.
+			FileOpenFlags open_flags = FileFlags::FILE_FLAGS_READ;
+			open_flags.SetCompression(resolved);
+			handle = fs.OpenFile(file, open_flags);
 		} else {
 			handle = fs.OpenFile(file, options.inventory_scan && FileSystem::IsRemoteFile(file.path)
 			                               ? FileFlags::FILE_FLAGS_READ | FileFlags::FILE_FLAGS_DIRECT_IO
@@ -292,7 +302,7 @@ public:
 			progress->CheckSize(file_index, can_skip_by_seek, seekable_size);
 		}
 		if (options.inventory_scan) {
-			inventory_before = ReadCaptureIdentity(fs, raw_handle);
+			inventory_before = ReadCaptureIdentity(fs, IdentityHandle());
 		}
 		Initialize();
 	}
@@ -335,7 +345,7 @@ public:
 		return inventory_before;
 	}
 	CaptureIdentity InventoryAfter() {
-		return ReadCaptureIdentity(fs, RawHandle());
+		return ReadCaptureIdentity(fs, IdentityHandle());
 	}
 	const std::set<uint32_t> &InventoryLinks() const {
 		return inventory_links;
@@ -361,6 +371,19 @@ private:
 
 	FileHandle &RawHandle() {
 		return cached_handle ? cached_handle->GetFileHandle() : *handle;
+	}
+
+	// CompressedFileSystem does not forward identity metadata (mtime, ETag,
+	// backend name), so unwrap to the underlying handle for inventory checks.
+	FileHandle &IdentityHandle() {
+		auto &raw = RawHandle();
+		if (raw.GetFileCompressionType() != FileCompressionType::UNCOMPRESSED) {
+			if (auto *compressed_file = dynamic_cast<CompressedFile *>(&raw)) {
+				PQ_ASSERT(compressed_file->child_handle != nullptr);
+				return *compressed_file->child_handle;
+			}
+		}
+		return raw;
 	}
 
 	// Explicit offsets keep parser skips independent of the underlying handle cursor.
@@ -1106,6 +1129,7 @@ struct PcapBindData : public TableFunctionData {
 	bool flow_scan = false;
 	packetquapture::TcpReassemblyLimits stream_limits;
 	bool stream_scan = false;
+	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
 
 	unique_ptr<FunctionData> Copy() const override {
 		auto result = make_uniq<PcapBindData>();
@@ -1126,6 +1150,7 @@ struct PcapBindData : public TableFunctionData {
 		result->flow_scan = flow_scan;
 		result->stream_limits = stream_limits;
 		result->stream_scan = stream_scan;
+		result->compression = compression;
 		if (flow_plan) {
 			flow_plan->scans.fetch_add(1);
 		}
@@ -1141,11 +1166,11 @@ struct PcapBindData : public TableFunctionData {
 		    flow_limits.tcp_idle_us != other.flow_limits.tcp_idle_us ||
 		    flow_limits.udp_idle_us != other.flow_limits.udp_idle_us ||
 		    flow_limits.max_flows != other.flow_limits.max_flows || stream_scan != other.stream_scan ||
-		    stream_limits.tcp_idle_us != other.stream_limits.tcp_idle_us || files.size() != other.files.size() ||
-		    types != other.types || column_stages != other.column_stages || dns_scan != other.dns_scan ||
-		    selected_indices != other.selected_indices || base_column_count != other.base_column_count ||
-		    hive_partitioning != other.hive_partitioning || partition_keys != other.partition_keys ||
-		    partition_values.size() != other.partition_values.size()) {
+		    stream_limits.tcp_idle_us != other.stream_limits.tcp_idle_us || compression != other.compression ||
+		    files.size() != other.files.size() || types != other.types || column_stages != other.column_stages ||
+		    dns_scan != other.dns_scan || selected_indices != other.selected_indices ||
+		    base_column_count != other.base_column_count || hive_partitioning != other.hive_partitioning ||
+		    partition_keys != other.partition_keys || partition_values.size() != other.partition_values.size()) {
 			return false;
 		}
 		for (idx_t i = 0; i < files.size(); i++) {
@@ -1406,6 +1431,26 @@ static void BindStreamOptions(FunctionData &result, const TableFunctionBindInput
 	}
 }
 
+static FileCompressionType ParseCompressionOption(const Value &value) {
+	if (value.IsNull()) {
+		throw BinderException("compression must not be NULL");
+	}
+	const auto mode = StringUtil::Lower(value.GetValue<string>());
+	if (mode == "auto" || mode == "infer") {
+		return FileCompressionType::AUTO_DETECT;
+	}
+	if (mode == "gzip") {
+		return FileCompressionType::GZIP;
+	}
+	if (mode == "zstd") {
+		return FileCompressionType::ZSTD;
+	}
+	if (mode == "none" || mode == "uncompressed") {
+		return FileCompressionType::UNCOMPRESSED;
+	}
+	throw BinderException("compression must be auto, gzip, zstd, or none");
+}
+
 // Parses the capture options DuckDB passed, other than the ones the bind itself
 // owns, into bind and options. Returns whether any Hive type option was given.
 static bool BindCaptureOptions(ClientContext &context, TableFunctionBindInput &input, PcapBindData &bind,
@@ -1413,6 +1458,10 @@ static bool BindCaptureOptions(ClientContext &context, TableFunctionBindInput &i
 	auto reader = MultiFileReader::Create(input.table_function);
 	bool has_type_options = false;
 	for (auto &entry : input.named_parameters) {
+		if (StringUtil::CIEquals(entry.first, "compression")) {
+			bind.compression = ParseCompressionOption(entry.second);
+			continue;
+		}
 		if (StringUtil::CIEquals(entry.first, "catalog")) {
 			if (entry.second.IsNull()) {
 				throw BinderException("catalog must not be NULL");
@@ -1613,7 +1662,7 @@ static unique_ptr<GlobalTableFunctionState> PcapInit(ClientContext &context, Tab
 	for (auto index : result->selected_indices) {
 		selected_files.push_back(bind.files[index]);
 	}
-	result->progress.Initialize(context, selected_files);
+	result->progress.Initialize(context, selected_files, false, bind.compression);
 	// DuckDB can keep filter-only columns out of the scan output. Unsupported
 	// partition/list filters are restored above the scan with their own projection.
 	if (input.projection_ids.empty()) {
@@ -1624,6 +1673,7 @@ static unique_ptr<GlobalTableFunctionState> PcapInit(ClientContext &context, Tab
 		}
 	}
 	auto &options = result->options;
+	options.compression = bind.compression;
 	// Every base column of a decoding scan must carry a stage. Without this a bind
 	// that appends columns and forgets their stages would silently under-decode them.
 	if (bind.column_stages.size() != bind.base_column_count) {
@@ -2212,6 +2262,7 @@ static unique_ptr<NodeStatistics> CaptureCardinality(ClientContext &, const Func
 }
 
 static void AddCaptureOptions(TableFunction &function) {
+	function.named_parameters["compression"] = LogicalType::VARCHAR;
 	function.named_parameters["hive_partitioning"] = LogicalType::BOOLEAN;
 	function.named_parameters["hive_types"] = LogicalType::ANY;
 	function.named_parameters["hive_types_autocast"] = LogicalType::BOOLEAN;
@@ -2542,9 +2593,11 @@ static unique_ptr<FunctionData> DnsMessagesBind(ClientContext &context, TableFun
 }
 
 static unique_ptr<GlobalTableFunctionState> DnsMessagesInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto state = make_uniq<StreamGlobalState>(context, input.bind_data->Cast<PcapBindData>());
-	state->progress.Initialize(context, input.bind_data->Cast<PcapBindData>().SelectedFiles(), true);
+	const auto &bind = input.bind_data->Cast<PcapBindData>();
+	auto state = make_uniq<StreamGlobalState>(context, bind);
+	state->progress.Initialize(context, bind.SelectedFiles(), true, bind.compression);
 	state->columns = input.column_ids;
+	state->options.compression = bind.compression;
 	state->options.reassemble_dns = true;
 	state->options.decode_depth = packetquapture::DecodeDepth::TRANSPORT;
 	for (const auto column : state->columns) {
@@ -2861,9 +2914,11 @@ static unique_ptr<FunctionData> TlsBind(ClientContext &context, TableFunctionBin
 }
 
 static unique_ptr<GlobalTableFunctionState> TlsInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto state = make_uniq<StreamGlobalState>(context, input.bind_data->Cast<PcapBindData>());
-	state->progress.Initialize(context, input.bind_data->Cast<PcapBindData>().SelectedFiles(), true);
+	const auto &bind = input.bind_data->Cast<PcapBindData>();
+	auto state = make_uniq<StreamGlobalState>(context, bind);
+	state->progress.Initialize(context, bind.SelectedFiles(), true, bind.compression);
 	state->columns = input.column_ids;
+	state->options.compression = bind.compression;
 	state->options.reassemble_tcp = true;
 	state->options.decode_depth = packetquapture::DecodeDepth::TRANSPORT;
 	return std::move(state);
@@ -3411,9 +3466,11 @@ static unique_ptr<FunctionData> TcpStreamsBind(ClientContext &context, TableFunc
 	return result;
 }
 static unique_ptr<GlobalTableFunctionState> TcpStreamsInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto state = make_uniq<StreamGlobalState>(context, input.bind_data->Cast<PcapBindData>());
-	state->progress.Initialize(context, input.bind_data->Cast<PcapBindData>().SelectedFiles(), true);
+	const auto &bind = input.bind_data->Cast<PcapBindData>();
+	auto state = make_uniq<StreamGlobalState>(context, bind);
+	state->progress.Initialize(context, bind.SelectedFiles(), true, bind.compression);
 	state->columns = input.column_ids;
+	state->options.compression = bind.compression;
 	state->options.reassemble_tcp = true;
 	state->options.decode_depth = packetquapture::DecodeDepth::TRANSPORT;
 	return std::move(state);
@@ -3716,9 +3773,11 @@ static unique_ptr<FunctionData> FlowsBind(ClientContext &context, TableFunctionB
 	return result;
 }
 static unique_ptr<GlobalTableFunctionState> FlowsInit(ClientContext &context, TableFunctionInitInput &input) {
-	auto state = make_uniq<FlowGlobalState>(context, input.bind_data->Cast<PcapBindData>());
-	state->progress.Initialize(context, input.bind_data->Cast<PcapBindData>().SelectedFiles(), true);
+	const auto &bind = input.bind_data->Cast<PcapBindData>();
+	auto state = make_uniq<FlowGlobalState>(context, bind);
+	state->progress.Initialize(context, bind.SelectedFiles(), true, bind.compression);
 	state->columns = input.column_ids;
+	state->options.compression = bind.compression;
 	state->options.flow_scan = true;
 	state->options.decode_depth = packetquapture::DecodeDepth::TRANSPORT;
 	return std::move(state);
@@ -4075,6 +4134,7 @@ static void InventorySchema(vector<LogicalType> &types, vector<string> &names) {
 struct InventoryBindData : public TableFunctionData {
 	vector<string> paths;
 	bool protocols = false, report = false, immutable = false;
+	FileCompressionType compression = FileCompressionType::AUTO_DETECT;
 	string previous;
 	shared_ptr<InventoryPlanCount> plan;
 	unique_ptr<FunctionData> Copy() const override {
@@ -4083,6 +4143,7 @@ struct InventoryBindData : public TableFunctionData {
 		result->protocols = protocols;
 		result->report = report;
 		result->immutable = immutable;
+		result->compression = compression;
 		result->previous = previous;
 		result->plan = plan;
 		if (plan) {
@@ -4093,7 +4154,7 @@ struct InventoryBindData : public TableFunctionData {
 	bool Equals(const FunctionData &other_p) const override {
 		auto &other = other_p.Cast<InventoryBindData>();
 		return paths == other.paths && protocols == other.protocols && report == other.report &&
-		       immutable == other.immutable && previous == other.previous;
+		       immutable == other.immutable && compression == other.compression && previous == other.previous;
 	}
 };
 static TableCatalogEntry &InventoryCatalog(ClientContext &context, const string &name, vector<StorageIndex> &columns) {
@@ -4160,6 +4221,8 @@ static unique_ptr<FunctionData> InventoryBind(ClientContext &context, TableFunct
 		auto value = entry.second.GetValue<string>();
 		if (StringUtil::CIEquals(entry.first, "previous_catalog")) {
 			result->previous = BindInventoryCatalog(context, value);
+		} else if (StringUtil::CIEquals(entry.first, "compression")) {
+			result->compression = ParseCompressionOption(entry.second);
 		} else {
 			value = StringUtil::Lower(value);
 			if (StringUtil::CIEquals(entry.first, "detail")) {
@@ -4345,6 +4408,7 @@ struct InventoryGlobalState : public CaptureGlobalState {
 	InventoryGlobalState(ClientContext &context, const InventoryBindData &bind)
 	    : files(InventoryFiles(context, bind)), scheduler(files.size()), snapshot_memory(context) {
 		options.inventory_scan = true;
+		options.compression = bind.compression;
 		options.decode_depth =
 		    bind.protocols ? packetquapture::DecodeDepth::TRANSPORT : packetquapture::DecodeDepth::NONE;
 		budget =
@@ -4366,7 +4430,7 @@ struct InventoryGlobalState : public CaptureGlobalState {
 			auto &table = InventoryCatalog(context, bind.previous, ids);
 			LoadInventorySnapshot(context, table, ids, files, snapshot_memory, previous);
 		}
-		progress.Initialize(context, files, true);
+		progress.Initialize(context, files, true, bind.compression);
 	}
 	idx_t MaxThreads() const override {
 		return max_workers;
@@ -4955,7 +5019,7 @@ static void RegisterBudgetedScans(ExtensionLoader &loader) {
 	                        InventoryInitLocal);
 	inventory.projection_pushdown = true;
 	inventory.table_scan_progress = CaptureScanProgress;
-	for (const auto *option : {"detail", "on_error", "previous_catalog", "catalog_validation"}) {
+	for (const auto *option : {"detail", "on_error", "previous_catalog", "catalog_validation", "compression"}) {
 		inventory.named_parameters[option] = LogicalType::VARCHAR;
 	}
 	loader.RegisterFunction(MultiFileReader::CreateFunctionSet(inventory));

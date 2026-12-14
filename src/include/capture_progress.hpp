@@ -1,9 +1,11 @@
 #pragma once
 
 #include "pq_assert.hpp"
+#include "duckdb/common/enums/file_compression_type.hpp"
 #include "duckdb/common/error_data.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/file_system.hpp"
+#include "duckdb/common/string_util.hpp"
 #include "duckdb/main/client_config.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -12,11 +14,33 @@
 
 namespace duckdb {
 
+// Resolves AUTO_DETECT from the path suffix, ignoring any query string and
+// trailing .tmp marker, matching DuckDB's VirtualFileSystem without calling
+// internal helpers that are not exported to loadable extensions on Windows.
+inline FileCompressionType ResolveCaptureCompression(const string &path, FileCompressionType requested) {
+	if (requested != FileCompressionType::AUTO_DETECT) {
+		return requested;
+	}
+	const auto query = StringUtil::StartsWith(path, "\\\\?\\") ? string::npos : path.find('?');
+	auto clean = StringUtil::Lower(query == string::npos ? path : path.substr(0, query));
+	if (StringUtil::EndsWith(clean, ".tmp")) {
+		clean.resize(clean.size() - 4);
+	}
+	if (StringUtil::EndsWith(clean, ".gz")) {
+		return FileCompressionType::GZIP;
+	}
+	if (StringUtil::EndsWith(clean, ".zst")) {
+		return FileCompressionType::ZSTD;
+	}
+	return FileCompressionType::UNCOMPRESSED;
+}
+
 // Query-local accounting, published in coarse byte increments rather than per packet.
 // The progress callback never reads worker-owned parser or reassembly state.
 class CaptureProgress {
 public:
-	void Initialize(ClientContext &context, const vector<OpenFileInfo> &files, bool defer_completion_p = false) {
+	void Initialize(ClientContext &context, const vector<OpenFileInfo> &files, bool defer_completion_p = false,
+	                FileCompressionType compression = FileCompressionType::UNCOMPRESSED) {
 		enabled = ClientConfig::GetConfig(context).enable_progress_bar;
 		defer_completion = defer_completion_p;
 		if (!enabled) {
@@ -26,6 +50,12 @@ public:
 		for (const auto &file : files) {
 			if (context.IsInterrupted()) {
 				throw InterruptException();
+			}
+			// Decompressed byte lengths are not known upfront, so treat compressed
+			// captures like pipes and report indeterminate progress.
+			if (ResolveCaptureCompression(file.path, compression) != FileCompressionType::UNCOMPRESSED) {
+				known.store(false, std::memory_order_relaxed);
+				return;
 			}
 			try {
 				// Do not open a FIFO just to discover its size: opening may block.
