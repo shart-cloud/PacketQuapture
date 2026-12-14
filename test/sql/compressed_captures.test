@@ -132,23 +132,31 @@ SELECT (SELECT count(*) FROM read_dns_messages('test/data/compressed/streams.pca
 ----
 26	26
 
+statement ok
+CREATE TEMP TABLE expected_tcp_streams AS
+SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
+FROM read_tcp_streams('test/data/reassembly/streams.pcap');
+
+statement ok
+CREATE TEMP TABLE compressed_tcp_streams AS
+SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
+FROM read_tcp_streams('test/data/compressed/streams.pcap.gz');
+
 query TT
-SELECT (SELECT count(*) > 0 FROM read_tcp_streams('test/data/compressed/streams.pcap.gz')),
+SELECT (SELECT count(*) > 0 FROM compressed_tcp_streams),
        (SELECT count(*) FROM (
-           (SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
-            FROM read_tcp_streams('test/data/compressed/streams.pcap.gz')
-            EXCEPT ALL
-            SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
-            FROM read_tcp_streams('test/data/reassembly/streams.pcap'))
+           (SELECT * FROM compressed_tcp_streams EXCEPT ALL SELECT * FROM expected_tcp_streams)
            UNION ALL
-           (SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
-            FROM read_tcp_streams('test/data/reassembly/streams.pcap')
-            EXCEPT ALL
-            SELECT src_ip, dst_ip, src_port, dst_port, reassembly_status, stream_data
-            FROM read_tcp_streams('test/data/compressed/streams.pcap.gz'))
+           (SELECT * FROM expected_tcp_streams EXCEPT ALL SELECT * FROM compressed_tcp_streams)
        )) = 0;
 ----
 true	true
+
+statement ok
+DROP TABLE expected_tcp_streams;
+
+statement ok
+DROP TABLE compressed_tcp_streams;
 
 query IIIIII
 SELECT client_ip, server_ip, client_hello, server_hello, tls_sni, reassembly_status
@@ -156,23 +164,31 @@ FROM read_tls('test/data/compressed/tls_session.pcap.gz');
 ----
 192.0.2.1	198.51.100.2	true	true	example.com	complete
 
+statement ok
+CREATE TEMP TABLE expected_flows AS
+SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
+FROM read_flows('test/data/reassembly/streams.pcap');
+
+statement ok
+CREATE TEMP TABLE compressed_flows AS
+SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
+FROM read_flows('test/data/compressed/streams.pcap.gz');
+
 query TT
-SELECT (SELECT count(*) > 0 FROM read_flows('test/data/compressed/streams.pcap.gz')),
+SELECT (SELECT count(*) > 0 FROM compressed_flows),
        (SELECT count(*) FROM (
-           (SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
-            FROM read_flows('test/data/compressed/streams.pcap.gz')
-            EXCEPT ALL
-            SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
-            FROM read_flows('test/data/reassembly/streams.pcap'))
+           (SELECT * FROM compressed_flows EXCEPT ALL SELECT * FROM expected_flows)
            UNION ALL
-           (SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
-            FROM read_flows('test/data/reassembly/streams.pcap')
-            EXCEPT ALL
-            SELECT transport, orig_ip, resp_ip, orig_port, resp_port, orig_packets, resp_packets, finalized_by
-            FROM read_flows('test/data/compressed/streams.pcap.gz'))
+           (SELECT * FROM expected_flows EXCEPT ALL SELECT * FROM compressed_flows)
        )) = 0;
 ----
 true	true
+
+statement ok
+DROP TABLE expected_flows;
+
+statement ok
+DROP TABLE compressed_flows;
 
 # Truncated PCAP inside a valid gzip stream retains complete packets and reports truncated in inventory.
 query I
