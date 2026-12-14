@@ -216,7 +216,6 @@ static unique_ptr<LocalTableFunctionState> PcapInitLocal(ExecutionContext &conte
 	return std::move(result);
 }
 
-
 static void PcapScan(ClientContext &context, TableFunctionInput &input, DataChunk &output) {
 	auto &bind_data = input.bind_data->Cast<PcapBindData>();
 	auto &global = input.global_state->Cast<PcapGlobalState>();
@@ -268,7 +267,6 @@ static TableFunction ReadPcapFunction() {
 	AddCatalogOptions(function);
 	return function;
 }
-
 
 // The per-packet readers: read_pcap, read_packets and read_dns.
 

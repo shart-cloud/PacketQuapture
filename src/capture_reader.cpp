@@ -169,8 +169,8 @@ bool CaptureReader::Next(PacketRecord &record) {
 		if (error.Type() == ExceptionType::INTERRUPT) {
 			throw;
 		}
-		error.Throw(StringUtil::Format("Capture '%s', packet cursor %llu, byte cursor %llu: ", file.path,
-		                               packet_number, position));
+		error.Throw(StringUtil::Format("Capture '%s', packet cursor %llu, byte cursor %llu: ", file.path, packet_number,
+		                               position));
 	}
 }
 
@@ -443,8 +443,8 @@ void CaptureReader::ReadInterfaceDescription(uint32_t block_length) {
 	// file of nothing but interface blocks would otherwise grow this list by one
 	// entry per 20 bytes. No real capture comes near the cap.
 	if (interfaces.size() >= MAX_PCAPNG_INTERFACES) {
-		throw InvalidInputException("Capture exceeds %d PCAPNG interfaces per section in '%s'",
-		                            MAX_PCAPNG_INTERFACES, file.path);
+		throw InvalidInputException("Capture exceeds %d PCAPNG interfaces per section in '%s'", MAX_PCAPNG_INTERFACES,
+		                            file.path);
 	}
 	interfaces.push_back(interface);
 	if (options.inventory_scan) {
@@ -475,8 +475,8 @@ void CaptureReader::ReadEnhancedPacket(uint32_t block_length, PacketRecord &reco
 	record.filename = file.path;
 	record.packet_number = ++packet_number;
 	record.has_timestamp = true;
-	const uint64_t timestamp_ticks = (static_cast<uint64_t>(ReadU32(body_prefix.data() + 4, order)) << 32U) |
-	                                 ReadU32(body_prefix.data() + 8, order);
+	const uint64_t timestamp_ticks =
+	    (static_cast<uint64_t>(ReadU32(body_prefix.data() + 4, order)) << 32U) | ReadU32(body_prefix.data() + 8, order);
 	record.timestamp = TimestampFromTicks(timestamp_ticks, interfaces[interface_id].ticks_per_second);
 	record.captured_length = captured_length;
 	record.original_length = original_length;
@@ -716,8 +716,8 @@ timestamp_t CaptureReader::CheckedTimestamp(long double micros) const {
 
 void CaptureReader::ValidatePacketLength(uint32_t length) const {
 	if (length > MAX_CAPTURED_PACKET_SIZE) {
-		throw InvalidInputException("Captured packet length %d exceeds PacketQuapture's safety limit in '%s'",
-		                            length, file.path);
+		throw InvalidInputException("Captured packet length %d exceeds PacketQuapture's safety limit in '%s'", length,
+		                            file.path);
 	}
 }
 

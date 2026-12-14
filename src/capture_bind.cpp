@@ -259,7 +259,6 @@ static void BindHivePartitions(ClientContext &context, PcapBindData &bind, Multi
 	bind.types = types;
 }
 
-
 unique_ptr<FunctionData> FinishCaptureBind(ClientContext &context, TableFunctionBindInput &input,
                                            unique_ptr<FunctionData> result, vector<LogicalType> &types,
                                            vector<string> &names) {

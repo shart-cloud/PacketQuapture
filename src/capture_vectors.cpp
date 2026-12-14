@@ -139,7 +139,6 @@ void SetIpCell(Vector &vector, idx_t row, const std::array<uint8_t, 16> &address
 	SetStringCell(vector, row, buffer, FormatIp(address, version, buffer));
 }
 
-
 void SetOutputValue(Vector &vector, idx_t row, column_t column_id, const PacketRecord &record) {
 	switch (column_id) {
 	case 0:
