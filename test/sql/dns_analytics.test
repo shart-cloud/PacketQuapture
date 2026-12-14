@@ -27,6 +27,37 @@ SELECT packetquapture_dns_public_suffix('COM.') = 'com',
 ----
 true	true	true	true
 
+query TTTTT rowsort
+SELECT psl.public_suffix, psl.registrable_domain, psl.left_payload, psl.section, psl.rule
+FROM (
+    SELECT packetquapture_dns_resolve_suffix(name) AS psl
+    FROM (VALUES ('a.b.ck'),
+                 ('www.city.kawasaki.jp'),
+                 ('www.city.kawasaki.jp'),
+                 ('foo.blogspot.com'),
+                 ('sub1.sub2.EXAMPLE.COM.'),
+                 ('host.corp.internal'),
+                 ('bad..name'),
+                 (NULL)) names(name)
+);
+----
+(empty)	(empty)	(empty)	unknown	*
+NULL	NULL	NULL	NULL	NULL
+b.ck	a.b.ck	(empty)	icann	*.ck
+blogspot.com	foo.blogspot.com	(empty)	private	blogspot.com
+com	example.com	sub1sub2	icann	com
+internal	corp.internal	host	unknown	*
+kawasaki.jp	city.kawasaki.jp	www	icann	!city.kawasaki.jp
+kawasaki.jp	city.kawasaki.jp	www	icann	!city.kawasaki.jp
+
+query TTTT
+SELECT (packetquapture_dns_resolve_suffix('a.b.example.com')).left_payload = 'ab',
+       (packetquapture_dns_resolve_suffix('a.b.example.com')).registrable_domain = 'example.com',
+       packetquapture_dns_resolve_suffix(NULL::VARCHAR) IS NULL,
+       (packetquapture_dns_resolve_suffix(NULL::VARCHAR)).public_suffix IS NULL;
+----
+true	true	true	true
+
 query IIIIII
 SELECT count(*), count(*) FILTER (WHERE dns_valid),
        count(*) FILTER (WHERE message_direction = 'query'),
