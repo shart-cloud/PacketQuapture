@@ -36,11 +36,7 @@ WITH raw_messages AS MATERIALIZED (
     FROM numbered
 ), featured AS (
     SELECT *,
-           packetquapture_dns_public_suffix(normalized_name) AS public_suffix_value,
-           packetquapture_dns_registrable_domain(normalized_name) AS registrable_value,
-           packetquapture_dns_left_payload(normalized_name) AS left_payload_value,
-           packetquapture_dns_suffix_section(normalized_name) AS suffix_section_value,
-           packetquapture_dns_suffix_rule(normalized_name) AS suffix_rule_value
+           packetquapture_dns_resolve_suffix(normalized_name) AS psl
     FROM oriented
 )
 SELECT
@@ -61,23 +57,23 @@ SELECT
     dns_question_class AS question_class,
     dns_answers AS answers,
     len(dns_answers)::UBIGINT AS answer_count,
-    nullif(public_suffix_value, '') AS public_suffix,
-    nullif(registrable_value, '') AS registrable_domain,
-    coalesce(nullif(registrable_value, ''), normalized_name) AS grouping_domain,
-    suffix_section_value AS suffix_section,
-    suffix_rule_value AS suffix_rule,
-    left_payload_value AS left_payload,
+    nullif(psl.public_suffix, '') AS public_suffix,
+    nullif(psl.registrable_domain, '') AS registrable_domain,
+    coalesce(nullif(psl.registrable_domain, ''), normalized_name) AS grouping_domain,
+    psl.section AS suffix_section,
+    psl.rule AS suffix_rule,
+    psl.left_payload AS left_payload,
     length(normalized_name)::UBIGINT AS name_length,
-    length(left_payload_value)::UBIGINT AS left_payload_length,
-    packetquapture_dns_normalized_entropy(left_payload_value) AS normalized_entropy,
-    packetquapture_dns_encoded_ratio(left_payload_value) AS encoded_character_ratio,
+    length(psl.left_payload)::UBIGINT AS left_payload_length,
+    packetquapture_dns_normalized_entropy(psl.left_payload) AS normalized_entropy,
+    packetquapture_dns_encoded_ratio(psl.left_payload) AS encoded_character_ratio,
     reassembly_status, reassembly_error, dns_error,
     list_filter([
         CASE WHEN first_timestamp IS NULL THEN 'missing_timestamp' END,
         CASE WHEN NOT dns_valid THEN 'invalid_dns' END,
         CASE WHEN reassembly_status <> 'complete' THEN 'incomplete_reassembly' END,
         CASE WHEN dns_truncated THEN 'dns_truncated' END,
-        CASE WHEN suffix_section_value = 'unknown' THEN 'unknown_suffix' END,
+        CASE WHEN psl.section = 'unknown' THEN 'unknown_suffix' END,
         CASE WHEN dns_question_name IS NULL THEN 'missing_question' END
     ], lambda flag: flag IS NOT NULL) AS quality_flags
 FROM featured;
