@@ -194,12 +194,12 @@ class RemoteReadBenchmarkTests(unittest.TestCase):
                     ],
                 )
                 inv = connection.query(
-                    f"SELECT capture_format, scan_status, packet_count, stable::INTEGER AS stable"
+                    f"SELECT capture_format, scan_status, packet_count, metadata_unchanged::INTEGER AS unchanged"
                     f" FROM capture_inventory('{url}')"
                 )
                 self.assertEqual(
                     inv,
-                    [{"capture_format": "pcap", "scan_status": "complete", "packet_count": "2", "stable": "1"}],
+                    [{"capture_format": "pcap", "scan_status": "complete", "packet_count": "2", "unchanged": "1"}],
                 )
 
 

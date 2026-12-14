@@ -181,7 +181,7 @@ SELECT count(*) FROM read_pcap('test/data/compressed/truncated_payload.pcap.gz')
 2
 
 query TTII
-SELECT capture_format, scan_status, packet_count, stable::INTEGER
+SELECT capture_format, scan_status, packet_count, metadata_unchanged::INTEGER
 FROM capture_inventory('test/data/compressed/truncated_payload.pcap.gz');
 ----
 pcap	truncated	2	1
@@ -192,7 +192,7 @@ CREATE TEMP TABLE compressed_catalog AS
 SELECT * FROM capture_inventory(['test/data/compressed/sample.pcap.gz', 'test/data/compressed/sample.pcapng.gz']);
 
 query TTII rowsort
-SELECT capture_format, scan_status, packet_count, stable::INTEGER
+SELECT capture_format, scan_status, packet_count, metadata_unchanged::INTEGER
 FROM compressed_catalog;
 ----
 pcap	complete	2	1
