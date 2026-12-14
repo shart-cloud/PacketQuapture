@@ -23,7 +23,30 @@ configure_file(src/include/dns_analytics_resources.hpp.in
                ${CMAKE_CURRENT_BINARY_DIR}/generated/dns_analytics_resources.hpp @ONLY)
 include_directories(${CMAKE_CURRENT_BINARY_DIR}/generated)
 
-set(EXTENSION_SOURCES src/packetquapture_extension.cpp src/traffic_analytics.cpp src/dns_analytics.cpp src/pcap_writer.cpp src/pcap_copy.cpp src/flow_aggregator.cpp src/packet_decoder.cpp src/dns_decoder.cpp src/tcp_reassembly.cpp src/dns_tcp_framer.cpp src/tls_record.cpp src/tls_handshake.cpp src/tls_fingerprint.cpp src/x509_certificate.cpp src/sparse_readahead.cpp)
+set(EXTENSION_SOURCES
+    src/packetquapture_extension.cpp
+    src/capture_reader.cpp
+    src/capture_vectors.cpp
+    src/capture_bind.cpp
+    src/packet_readers.cpp
+    src/stream_readers.cpp
+    src/tls_scan.cpp
+    src/flow_reader.cpp
+    src/inventory_reader.cpp
+    src/traffic_analytics.cpp
+    src/dns_analytics.cpp
+    src/pcap_writer.cpp
+    src/pcap_copy.cpp
+    src/flow_aggregator.cpp
+    src/packet_decoder.cpp
+    src/dns_decoder.cpp
+    src/tcp_reassembly.cpp
+    src/dns_tcp_framer.cpp
+    src/tls_record.cpp
+    src/tls_handshake.cpp
+    src/tls_fingerprint.cpp
+    src/x509_certificate.cpp
+    src/sparse_readahead.cpp)
 
 build_static_extension(${TARGET_NAME} ${EXTENSION_SOURCES})
 build_loadable_extension(${TARGET_NAME} " " ${EXTENSION_SOURCES})

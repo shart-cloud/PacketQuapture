@@ -15,7 +15,7 @@ business use but not monetization: offering JA4S or JA4X fingerprinting in a
 product or service sold to others, or using it to provide value to paying
 customers, needs an OEM license from FoxIO. The code computing them is
 src/tls_fingerprint.cpp (Ja4sStrings and Ja4xStrings) and the code that
-formats them in src/packetquapture_extension.cpp. The certificate parser in
+formats them in src/tls_scan.cpp. The certificate parser in
 src/x509_certificate.cpp only extracts fields and remains MIT, as does the
 rest of PacketQuapture, including JA3, JA3S and JA4.
 
