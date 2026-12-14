@@ -175,6 +175,33 @@ class RemoteReadBenchmarkTests(unittest.TestCase):
                 connection.query("SELECT * FROM definitely_missing_benchmark_table")
             self.assertEqual(connection.query("SELECT 1 AS ok"), [{"ok": "1"}])
 
+    @unittest.skipUnless((ROOT / "build/release/src/libduckdb.so").exists(), "release library not built")
+    def test_remote_gzip_capture_and_inventory(self):
+        sample_gz = ROOT / "test/data/compressed/sample.pcap.gz"
+        with RangeServer({"/sample.pcap.gz": sample_gz}) as server:
+            url = f"http://127.0.0.1:{server.server_port}/sample.pcap.gz"
+            with Connection(ROOT / "build/release/src/libduckdb.so") as connection:
+                connection.query("LOAD httpfs;")
+                connection.query("SET enable_http_metadata_cache=false;")
+                rows = connection.query(
+                    f"SELECT capture_format, packet_number, captured_length FROM read_pcap('{url}') ORDER BY packet_number"
+                )
+                self.assertEqual(
+                    rows,
+                    [
+                        {"capture_format": "pcap", "packet_number": "1", "captured_length": "14"},
+                        {"capture_format": "pcap", "packet_number": "2", "captured_length": "4"},
+                    ],
+                )
+                inv = connection.query(
+                    f"SELECT capture_format, scan_status, packet_count, metadata_unchanged::INTEGER AS unchanged"
+                    f" FROM capture_inventory('{url}')"
+                )
+                self.assertEqual(
+                    inv,
+                    [{"capture_format": "pcap", "scan_status": "complete", "packet_count": "2", "unchanged": "1"}],
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
